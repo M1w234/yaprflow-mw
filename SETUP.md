@@ -1,8 +1,8 @@
 # yaprflow — Setup
 
 **yaprflow** is a privacy-first, on-device dictation app for macOS. Hold a
-hotkey, talk, and your words are transcribed and pasted — entirely locally,
-nothing sent to the cloud.
+hotkey, talk, and your words are transcribed and inserted into the field you
+were using — entirely locally, with nothing sent to the cloud.
 
 **Compatibility:** Apple-silicon Mac (M1 or newer) running macOS 14 Sonoma or
 later. This build does not run on Intel Macs.
@@ -15,6 +15,9 @@ Download the `.dmg` from the
 [latest release](https://github.com/M1w234/yaprflow-mw/releases/latest), open
 it, and drag **yaprflow** to **Applications**. Then continue at Step 2 below for
 the one-time macOS permissions.
+
+Version 3.3.4 and newer check for signed updates automatically. To check
+manually, open the Yaprflow menu and choose **Check for Updates…**.
 
 ## Install it with Claude Code (or Codex)
 
@@ -48,27 +51,48 @@ This release is signed and notarized by Apple, so that message is not expected.
 Delete the download and get a fresh copy from the GitHub release. Do not bypass
 Gatekeeper for a file from another source.
 
-### 3. Grant Microphone access
-- The first time you start a recording, macOS asks → click **Allow**.
+### 3. Follow the first-run guide
+Yaprflow opens a short setup guide automatically. Keep the recommended defaults:
+
+- **Single-shot transcription** for the best accuracy
+- **Light cleanup** for instant cleanup without rephrasing
+- **Automatic Insertion** so dictation appears in the focused field without
+  replacing the clipboard
+
+The final screen shows the default shortcut and confirms setup is complete. You
+can reopen this guide later from the waveform menu → **Setup Guide…**.
+
+### 4. Grant Microphone access
+- The setup guide asks for Microphone access → click **Allow**.
 - Or manually: **System Settings → Privacy & Security → Microphone → turn on yaprflow.**
 
-### 4. Grant Accessibility access (required for the hotkey + auto-paste)
+### 5. Grant Accessibility & Input Monitoring (required for the hotkey + Automatic Insertion)
 ```bash
 open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 ```
-- If **yaprflow** is listed, turn it **on**. If not, click **➕**, choose **Applications → yaprflow**, turn it on.
-- The hotkey comes alive within a few seconds — no restart needed.
+- If **yaprflow** is listed under **Accessibility**, turn it **on**. If not, click **➕**, choose **Applications → yaprflow**, and turn it on.
+- Modifier-only shortcuts (including the default `⌥⇧` and `🌐`) also require **Input Monitoring**. The setup guide prompts for it automatically, or open it directly:
+  ```bash
+  open "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+  ```
+- Once both are granted, the hotkey comes alive within a few seconds (if macOS asks to Quit & Reopen after enabling Input Monitoring, click **Quit & Reopen**).
 
-### 5. Use it
-- **Hold ⌥⇧ (Option+Shift) and talk**, then release → your words paste in.
+### 6. Use it
+- **Hold ⌥⇧ (Option+Shift) and talk**, then release → your words appear.
 - Or **double-tap ⌥⇧** to lock recording on; tap again to stop.
-- A first-launch welcome window covers a couple of options (streaming, grammar, auto-paste). Defaults are fine.
 
-### 6. Optional — use the Globe 🌐 key instead (MacBook laptops only)
+To teach a name or recurring mistake, open the waveform menu →
+**Vocabulary…** and enter the preferred spelling plus what Yaprflow heard. You
+can also open **History…**, right-click a transcript, and choose
+**Correct & Learn…**. Optional **Learn from corrections** works with Automatic
+Insertion and offers to learn distinctive same-field edits locally; confirm,
+edit, or dismiss each suggestion. It is off by default.
+
+### 7. Optional — use the Globe 🌐 key instead (MacBook laptops only)
 
 **Agent: ask first — "Are you on a MacBook laptop, and would you rather use the 🌐 (Globe/Fn) key at the bottom-left as your dictation key instead of ⌥⇧?" If no, or they're on a desktop / external keyboard with no Globe key, SKIP this step — you're done.**
 
-If yes, free the Globe key from its default job first (on most Macs it opens the Emoji picker, which would fight the paste):
+If yes, free the Globe key from its default job first (on most Macs it opens the Emoji picker, which would conflict with the shortcut):
 
 1. Open Keyboard settings and set **"Press 🌐 key to" → "Do Nothing"** (applies immediately):
    ```bash
@@ -83,8 +107,10 @@ If yes, free the Globe key from its default job first (on most Macs it opens the
 ## Common issues (agent: adapt to whichever applies)
 
 - **Can't find the menu-bar icon** (common on notched laptops — it overflows and hides): you don't need it to dictate, but to open the menu, **search "yaprflow" in Spotlight → Enter** and it pops up at your cursor. Or ⌘-drag menu-bar icons to make room.
-- **Hotkey does nothing:** almost always Accessibility (Step 4) isn't granted. Grant it, wait ~5s.
+- **Hotkey does nothing:** check both **Accessibility** and **Input Monitoring** (Step 5). Wait ~5s (or reopen Yaprflow if macOS prompts after enabling Input Monitoring).
 - **App will not open on an Intel Mac:** this build requires Apple silicon (M1 or newer).
-- **No text / nothing transcribed:** check Microphone (Step 3). The very first recording after install can take ~30s while the model warms up (one-time).
+- **No text / nothing transcribed:** check **Microphone** (Step 4). The very first recording after install can take ~30s while the model warms up (one-time).
 - **Is my voice going to the cloud?** No — transcription runs entirely on your Mac; the model is bundled in the app.
-- **Change settings/hotkey/sounds later:** open the menu (icon or the Spotlight trick) — shortcut, dictation mode, grammar, auto-paste, sounds, clipboard history (⌃⌥V), and personal vocabulary are all there.
+- **Change settings later:** open the menu (icon or the Spotlight trick) —
+  shortcut, trigger mode, Cleanup (Off/Light/Polish), Automatic Insertion,
+  sounds, History (⌃⌥V), and personal vocabulary are all there.

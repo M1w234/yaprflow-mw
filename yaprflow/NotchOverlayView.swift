@@ -36,7 +36,7 @@ struct NotchOverlayView: View {
     /// errors) as opposed to live transcript text.
     private var isStatusMessage: Bool {
         switch state.status {
-        case .preparing, .correcting, .summarizing, .error: return true
+        case .preparing, .correcting, .summarizing, .learned, .error: return true
         default: return false
         }
     }
@@ -151,7 +151,7 @@ struct NotchOverlayView: View {
             ProgressView()
                 .controlSize(.small)
                 .tint(.white)
-        case .copied, .inserted:
+        case .copied, .inserted, .captured, .learned:
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
                 .font(.system(size: 16, weight: .semibold))
@@ -182,10 +182,11 @@ struct NotchOverlayView: View {
             return state.liveTranscript.isEmpty ? "" : Self.wrappedTail(of: state.liveTranscript)
         case .correcting(let message):    return message
         case .summarizing:                return "Summarizing…"
-        case .copied, .inserted:
+        case .copied, .inserted, .captured:
             // No completion ceremony — the pill retracts immediately, so
             // showing the full text (or a label) here is dead weight.
             return ""
+        case .learned(let message):       return message
         case .error(let message):         return message
         }
     }

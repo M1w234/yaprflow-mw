@@ -85,7 +85,7 @@ fi
 
 APPLE_TEAM_ID="${APPLE_TEAM_ID:-QFHS76RR9M}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-notary-yaprflow-mw}"
-CODESIGN_IDENTITY="${DEVELOPER_ID_APPLICATION:-17530C078CB507252BC9CB8EEAA9143310583C56}"
+CODESIGN_IDENTITY="${DEVELOPER_ID_APPLICATION:-7562675D2DBC9FAE3122A093F4B441380D88561B}"
 GH_REPO="${GH_REPO:-M1w234/yaprflow-mw}"
 
 read_marketing_version() {
@@ -112,7 +112,22 @@ DMG_NAME="$APP_NAME"
 DMG_PATH="$BUILD_DIR/$DMG_NAME.dmg"
 TEMP_DMG="$BUILD_DIR/$DMG_NAME.tmp.dmg"
 APP_ZIP="$BUILD_DIR/$APP_NAME-$VERSION.zip"
+APPCAST_PATH="$BUILD_DIR/appcast.xml"
 TAG="v$VERSION"
+
+# ---- Release tests ----------------------------------------------------------
+
+echo "==> Running correction learning tests"
+scripts/test-correction-learning.sh
+
+echo "==> Running modifier hotkey permission tests"
+scripts/test-modifier-hotkey-permissions.sh
+
+echo "==> Running hotkey config tests"
+scripts/test-hotkey-config.sh
+
+echo "==> Running spoken number formatting tests"
+scripts/test-spoken-number-formatter.sh
 
 # ---- Decide whether to sign + notarize ---------------------------------------
 
@@ -407,6 +422,15 @@ ls -lh "$DMG_PATH"
 # ---- Publish to GitHub Releases ---------------------------------------------
 
 if [[ "$PUBLISH" == true ]]; then
+    APPCAST_NOTES="$NOTES"
+    if [[ -z "$APPCAST_NOTES" ]]; then
+        PREVIOUS_TAG="$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
+        if [[ -n "$PREVIOUS_TAG" ]]; then
+            APPCAST_NOTES="$(git log --format='- %s' "$PREVIOUS_TAG"..HEAD)"
+        fi
+    fi
+    scripts/generate-appcast.sh "$DMG_PATH" "$VERSION" "$APPCAST_PATH" "$APPCAST_NOTES"
+
     echo
     if git rev-parse "$TAG" >/dev/null 2>&1; then
         echo "==> Tag $TAG already exists locally — skipping create"
@@ -422,14 +446,14 @@ if [[ "$PUBLISH" == true ]]; then
     fi
 
     if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
-        echo "==> Release $TAG exists — replacing DMG asset"
-        gh release upload "$TAG" "$DMG_PATH" --clobber --repo "$GH_REPO"
+        echo "==> Release $TAG exists — replacing DMG and appcast assets"
+        gh release upload "$TAG" "$DMG_PATH" "$APPCAST_PATH" --clobber --repo "$GH_REPO"
         if [[ -n "$NOTES" ]]; then
             gh release edit "$TAG" --notes "$NOTES" --repo "$GH_REPO"
         fi
     else
         echo "==> Creating GitHub release"
-        RELEASE_ARGS=("$TAG" "$DMG_PATH" --repo "$GH_REPO" --title "yaprflow $VERSION")
+        RELEASE_ARGS=("$TAG" "$DMG_PATH" "$APPCAST_PATH" --repo "$GH_REPO" --title "yaprflow $VERSION")
         if [[ -n "$NOTES" ]]; then
             RELEASE_ARGS+=(--notes "$NOTES")
         else

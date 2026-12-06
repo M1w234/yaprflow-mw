@@ -1,19 +1,35 @@
 import AppKit
 import Combine
+import Sparkle
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private var statusItem: NSStatusItem?
+    private var cleanupModeMenu: NSMenu?
+    private var modifierResponseMenu: NSMenu?
+    private var numberFormattingMenu: NSMenu?
     private var startSoundPickerMenu: NSMenu?
     private var stopSoundPickerMenu: NSMenu?
+    private var soundsMenuItem: NSMenuItem?
     private var statusIconCancellable: AnyCancellable?
+    private var cleanupModeCancellable: AnyCancellable?
+    private lazy var updaterController = SPUStandardUpdaterController(
+        startingUpdater: true,
+        updaterDelegate: nil,
+        userDriverDelegate: nil
+    )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         installStatusItem()
+        cleanupModeCancellable = AppState.shared.$cleanupMode
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshCleanupModeCheckmarks() }
         _ = NotchOverlayWindowController.shared
         registerHotkey()
+        registerExternalHotkey()
         registerHistoryHotkey()
 
         // Eagerly instantiate the history store so its Combine subscription
@@ -26,9 +42,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // for older or incomplete app bundles.
         TranscriptionController.shared.preload()
 
-        // Preload the grammar model in the background if the user has enabled
-        // grammar mode (either via onboarding or from a prior session).
-        if AppState.shared.grammarMode {
+        // Polish mode uses the model directly. Shadow Comparison also queues
+        // a no-context Polish candidate after each recording, so pre-download
+        // the model without loading it into memory.
+        if AppState.shared.cleanupMode == .polish
+            || AppState.shared.comparisonLogMode {
             GrammarController.shared.preload()
         }
 
@@ -43,6 +61,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         ) { _ in
             MainActor.assumeIsolated {
                 self.registerHotkey()
+                // A changed primary shortcut can create or remove a conflict
+                // with the independent external shortcut.
+                self.registerExternalHotkey()
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: .yaprflowExternalHotkeyChanged,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                self.registerExternalHotkey()
             }
         }
     }
@@ -50,8 +80,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationWillTerminate(_ notification: Notification) {
         GlobalHotkey.shared.unregister()
         ModifierOnlyHotkey.shared.unregister()
+        ExternalHotkey.shared.unregister()
         HistoryHotkey.shared.unregister()
         CancelHotkey.shared.unregister()
+        CorrectionLearningMonitor.shared.cancel()
         // Never leave the system muted behind us if we quit mid-recording.
         AudioDucking.shared.restore()
         // History saves are debounced 300 ms — flush so a dictation finished
@@ -75,7 +107,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func openVocabulary() {
-        VocabularyStore.shared.openInEditor()
+        VocabularyWindowController.shared.show()
+    }
+
+    @objc private func showCreator() {
+        CreatorWindowController.shared.show()
+    }
+
+    @objc private func showSetup() {
+        OnboardingWindowController.shared.show()
     }
 
     /// Re-launching or re-opening the app (Spotlight, double-click in Finder,
@@ -132,38 +172,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         bothSidesItem.toolTip = "For modifier-only shortcuts (e.g. ⌘⇧): off = only the side of the keyboard you first used it on triggers dictation, so left-side ⌘⇧ shortcuts don't collide. On = either side works. No effect on key-based shortcuts."
         menu.addItem(bothSidesItem)
 
+        let externalButtonItem = NSMenuItem(
+            title: "External Button",
+            action: nil,
+            keyEquivalent: ""
+        )
+        externalButtonItem.image = NSImage(
+            systemSymbolName: "computermouse",
+            accessibilityDescription: nil
+        )
+        externalButtonItem.submenu = buildExternalButtonSubmenu()
+        externalButtonItem.toolTip = "Keep your main keyboard shortcut and add an independent shortcut for Logitech Options+ or other button-remapping software."
+        menu.addItem(externalButtonItem)
+
         menu.addItem(NSMenuItem.separator())
 
-        let streamingItem = NSMenuItem()
-        streamingItem.view = StreamingModeMenuItemView()
-        streamingItem.toolTip = "Show live partials while you speak. Turn off for single-shot mode — more accurate on longer dictations, but no text appears until you stop."
-        menu.addItem(streamingItem)
-
-        let grammarItem = NSMenuItem()
-        grammarItem.view = GrammarModeMenuItemView()
-        grammarItem.toolTip = "Run each transcript through an on-device LLM for grammar and punctuation correction."
-        menu.addItem(grammarItem)
+        let cleanupItem = NSMenuItem(title: "Cleanup", action: nil, keyEquivalent: "")
+        cleanupItem.image = NSImage(
+            systemSymbolName: "text.badge.checkmark",
+            accessibilityDescription: nil
+        )
+        cleanupItem.submenu = buildCleanupModeSubmenu()
+        cleanupItem.toolTip = "Off preserves the transcript. Light performs instant mechanical cleanup without changing your wording. Polish uses the on-device AI model for stronger grammar edits."
+        menu.addItem(cleanupItem)
 
         let autoPasteItem = NSMenuItem()
         autoPasteItem.view = AutoPasteMenuItemView()
-        autoPasteItem.toolTip = "After transcription, automatically paste into the focused text field. Requires Accessibility permission (System Settings → Privacy & Security → Accessibility)."
+        autoPasteItem.toolTip = "Insert the finished transcript directly into the focused text field without changing your clipboard. Requires Accessibility permission."
         menu.addItem(autoPasteItem)
-
-        let screenContextItem = NSMenuItem()
-        screenContextItem.view = ScreenContextMenuItemView()
-        screenContextItem.toolTip = "Reads a short window of text near your cursor (≈700 chars) and feeds it to the on-device grammar polish so it can spell proper nouns and brand names already on screen. Browsers, mail, messages, and password managers are skipped automatically. Stays on your Mac."
-        menu.addItem(screenContextItem)
-
-        let preserveClipboardItem = NSMenuItem()
-        preserveClipboardItem.view = ToggleMenuItemView(
-            symbolName: "list.clipboard",
-            title: "Preserve Clipboard",
-            publisher: AppState.shared.$preserveClipboardMode.eraseToAnyPublisher(),
-            get: { AppState.shared.preserveClipboardMode },
-            set: { AppState.shared.preserveClipboardMode = $0 }
-        )
-        preserveClipboardItem.toolTip = "With Auto-Paste on, insert transcripts directly into the focused field (Accessibility write, or synthetic typing) instead of pasting via the clipboard — whatever you had copied stays put. Falls back to the clipboard if the field doesn't accept insertion."
-        menu.addItem(preserveClipboardItem)
 
         let duckItem = NSMenuItem()
         duckItem.view = ToggleMenuItemView(
@@ -186,22 +222,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         duckItem.toolTip = "Mute system audio output while recording so music or video doesn't bleed into the mic. Volume is restored when you stop (unless you changed it yourself mid-recording)."
         menu.addItem(duckItem)
 
-        let comparisonItem = NSMenuItem()
-        comparisonItem.view = ToggleMenuItemView(
-            symbolName: "square.split.2x1",
-            title: "Comparison Log",
-            publisher: AppState.shared.$comparisonLogMode.eraseToAnyPublisher(),
-            get: { AppState.shared.comparisonLogMode },
-            set: { AppState.shared.comparisonLogMode = $0 }
-        )
-        comparisonItem.toolTip = "Study tool: log each dictation (raw + polished) plus whatever a second dictation app copies to the clipboard, for side-by-side quality analysis. Writes to Application Support/yaprflow/comparison-log.jsonl."
-        menu.addItem(comparisonItem)
-
         let soundsItem = NSMenuItem(title: "Sound Effects", action: nil, keyEquivalent: "")
         soundsItem.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
         soundsItem.submenu = buildSoundsSubmenu()
-        soundsItem.toolTip = "Toggle start/stop chimes and pick which system sounds to use."
+        soundsItem.toolTip = "Adjust volume, choose start/stop chimes, or import your own local sound."
+        self.soundsMenuItem = soundsItem
         menu.addItem(soundsItem)
+
+        let advancedItem = NSMenuItem(title: "Advanced", action: nil, keyEquivalent: "")
+        advancedItem.image = NSImage(
+            systemSymbolName: "gearshape.2",
+            accessibilityDescription: nil
+        )
+        advancedItem.submenu = buildAdvancedSubmenu()
+        advancedItem.toolTip = "Optional experimental and diagnostic controls."
+        menu.addItem(advancedItem)
 
         let launchAtLoginItem = NSMenuItem()
         launchAtLoginItem.view = LaunchAtLoginMenuItemView()
@@ -248,8 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         )
         menu.addItem(historyItem)
 
-        // Personal dictionary — opens vocabulary.json in the default editor.
-        // Edits are picked up automatically at the next dictation.
+        // Personal dictionary and learned correction manager.
         let vocabularyItem = NSMenuItem()
         vocabularyItem.view = IconActionMenuItemView(
             symbolName: "character.book.closed",
@@ -257,8 +291,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             target: self,
             action: #selector(openVocabulary)
         )
-        vocabularyItem.toolTip = "Teach yaprflow your words. Each entry has a preferred spelling plus the phrases the transcriber keeps mis-hearing; matches are corrected automatically and the spellings are hinted to the grammar polish."
+        vocabularyItem.toolTip = "Add names and recurring mis-hearings, review learned corrections, or enable private same-field correction learning."
         menu.addItem(vocabularyItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let setupItem = NSMenuItem()
+        setupItem.view = IconActionMenuItemView(
+            symbolName: "checkmark.circle",
+            title: "Setup Guide…",
+            target: self,
+            action: #selector(showSetup)
+        )
+        setupItem.toolTip = "Reopen the first-run guide for permissions and the default shortcut."
+        menu.addItem(setupItem)
+
+        let creatorItem = NSMenuItem(
+            title: "About & Creator…",
+            action: #selector(showCreator),
+            keyEquivalent: ""
+        )
+        creatorItem.target = self
+        creatorItem.image = NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: nil)
+        menu.addItem(creatorItem)
+
+        let updateItem = NSMenuItem(
+            title: "Check for Updates…",
+            action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
+            keyEquivalent: ""
+        )
+        updateItem.image = NSImage(
+            systemSymbolName: "arrow.triangle.2.circlepath",
+            accessibilityDescription: "Check for Yaprflow updates"
+        )
+        updateItem.target = updaterController
+        updateItem.toolTip = "Check for a newer signed Yaprflow release. Updates are also checked automatically in the background."
+        menu.addItem(updateItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -280,6 +348,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             .sink { [weak self] status in
                 self?.updateStatusIcon(for: status)
             }
+    }
+
+    private func buildExternalButtonSubmenu() -> NSMenu {
+        let submenu = NSMenu()
+
+        let enabledItem = NSMenuItem()
+        enabledItem.view = ToggleMenuItemView(
+            symbolName: "computermouse",
+            title: "Enabled",
+            publisher: AppState.shared.$externalHotkey
+                .map(\.enabled)
+                .removeDuplicates()
+                .eraseToAnyPublisher(),
+            get: { AppState.shared.externalHotkey.enabled },
+            set: { newValue in
+                var config = AppState.shared.externalHotkey
+                config.enabled = newValue
+                AppState.shared.externalHotkey = config
+                config.save()
+                NotificationCenter.default.post(
+                    name: .yaprflowExternalHotkeyChanged,
+                    object: nil
+                )
+            }
+        )
+        enabledItem.toolTip = "Turn on the independent shortcut used by your programmable mouse. Your main keyboard shortcut is unchanged."
+        submenu.addItem(enabledItem)
+
+        let shortcutItem = NSMenuItem()
+        shortcutItem.view = ExternalHotkeyShortcutMenuItemView()
+        shortcutItem.toolTip = "Assign this same keystroke to a mouse button in Logitech Options+. Press a new shortcut twice here to change it."
+        submenu.addItem(shortcutItem)
+
+        let triggerItem = NSMenuItem()
+        triggerItem.view = ExternalHotkeyModeMenuItemView()
+        triggerItem.toolTip = "Tap to Toggle is most reliable with remapping software. Hold to Talk requires the software to preserve key-down and key-up events."
+        submenu.addItem(triggerItem)
+
+        let keyboardItem = NSMenuItem()
+        keyboardItem.view = KeyboardShortcutActivationMenuItemView()
+        keyboardItem.toolTip = "Pause the saved keyboard shortcut while using the external button. Its keys and trigger behavior remain saved."
+        submenu.addItem(keyboardItem)
+
+        return submenu
     }
 
     private func updateStatusIcon(for status: TranscriptionStatus) {
@@ -343,9 +455,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     NotchOverlayWindowController.shared.hide()
                 }
             } catch {
-                // Silent fail — hide overlay
-                AppState.shared.status = .idle
-                NotchOverlayWindowController.shared.hide()
+                AppState.shared.status = .error("Summary unavailable")
+                try? await Task.sleep(for: .seconds(3.0))
+                if case .error = AppState.shared.status {
+                    AppState.shared.status = .idle
+                    NotchOverlayWindowController.shared.hide()
+                }
             }
         }
     }
@@ -360,16 +475,198 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if menuItem.action == #selector(resetSoundsToDefaults) {
             return AppState.shared.startSoundName != SoundEffect.defaultStartName
                 || AppState.shared.stopSoundName != SoundEffect.defaultStopName
+                || abs(AppState.shared.soundEffectsVolume - 1) > 0.001
         }
         return true
     }
 
+    // MARK: - Cleanup mode submenu
+
+    private func buildCleanupModeSubmenu() -> NSMenu {
+        let submenu = NSMenu()
+        for mode in CleanupMode.allCases {
+            let item = NSMenuItem(
+                title: mode.displayName,
+                action: #selector(selectCleanupMode(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            submenu.addItem(item)
+        }
+        cleanupModeMenu = submenu
+        refreshCleanupModeCheckmarks()
+        return submenu
+    }
+
+    private func buildModifierResponseMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem.sectionHeader(
+            title: "Use Safe when this chord overlaps other shortcuts"
+        ))
+        for speed in ModifierResponseSpeed.allCases {
+            let item = NSMenuItem(
+                title: speed.displayName,
+                action: #selector(selectModifierResponseSpeed(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = speed.rawValue
+            item.toolTip = switch speed {
+            case .fast: "Default. Starts sooner for a dedicated dictation chord."
+            case .balanced: "Balances response speed with shortcut protection."
+            case .safe: "Leaves time to continue into another keyboard shortcut."
+            }
+            menu.addItem(item)
+        }
+        modifierResponseMenu = menu
+        refreshModifierResponseCheckmarks()
+        return menu
+    }
+
+    @objc private func selectModifierResponseSpeed(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let speed = ModifierResponseSpeed(rawValue: raw) else { return }
+        AppState.shared.modifierResponseSpeed = speed
+        refreshModifierResponseCheckmarks()
+        NotificationCenter.default.post(name: .yaprflowHotkeyChanged, object: nil)
+    }
+
+    private func refreshModifierResponseCheckmarks() {
+        let current = AppState.shared.modifierResponseSpeed
+        modifierResponseMenu?.items.forEach { item in
+            let speed = (item.representedObject as? String)
+                .flatMap(ModifierResponseSpeed.init(rawValue:))
+            item.state = speed == current ? .on : .off
+        }
+    }
+
+    private func buildNumberFormattingMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem.sectionHeader(
+            title: "Say “digits…” for an exact number sequence"
+        ))
+        for mode in NumberFormattingMode.allCases {
+            let item = NSMenuItem(
+                title: mode.displayName,
+                action: #selector(selectNumberFormattingMode(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.toolTip = switch mode {
+            case .natural: "Leaves number words alone unless you explicitly say “digits”."
+            case .smart: "Formats clear quantities and labeled sequences while keeping small prose numbers natural."
+            case .preferDigits: "Converts valid spoken-number phrases more broadly."
+            }
+            menu.addItem(item)
+        }
+        numberFormattingMenu = menu
+        refreshNumberFormattingCheckmarks()
+        return menu
+    }
+
+    @objc private func selectNumberFormattingMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = NumberFormattingMode(rawValue: raw) else { return }
+        AppState.shared.numberFormattingMode = mode
+        refreshNumberFormattingCheckmarks()
+    }
+
+    private func refreshNumberFormattingCheckmarks() {
+        let current = AppState.shared.numberFormattingMode
+        numberFormattingMenu?.items.forEach { item in
+            let mode = (item.representedObject as? String)
+                .flatMap(NumberFormattingMode.init(rawValue:))
+            item.state = mode == current ? .on : .off
+        }
+    }
+
+    @objc private func selectCleanupMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = CleanupMode(rawValue: raw) else { return }
+        AppState.shared.cleanupMode = mode
+        refreshCleanupModeCheckmarks()
+        if mode == .polish {
+            GrammarController.shared.preload()
+        }
+    }
+
+    private func refreshCleanupModeCheckmarks() {
+        let current = AppState.shared.cleanupMode
+        cleanupModeMenu?.items.forEach { item in
+            let mode = (item.representedObject as? String).flatMap(CleanupMode.init(rawValue:))
+            item.state = mode == current ? .on : .off
+        }
+    }
+
+    // MARK: - Advanced submenu
+
+    private func buildAdvancedSubmenu() -> NSMenu {
+        let submenu = NSMenu()
+
+        let responseItem = NSMenuItem(
+            title: "Keyboard Shortcut Response",
+            action: nil,
+            keyEquivalent: ""
+        )
+        responseItem.image = NSImage(
+            systemSymbolName: "speedometer",
+            accessibilityDescription: nil
+        )
+        responseItem.submenu = buildModifierResponseMenu()
+        responseItem.toolTip = "Changes how long a modifier-only shortcut must be held before dictation starts."
+        submenu.addItem(responseItem)
+
+        let numberItem = NSMenuItem(
+            title: "Number Formatting",
+            action: nil,
+            keyEquivalent: ""
+        )
+        numberItem.image = NSImage(
+            systemSymbolName: "number",
+            accessibilityDescription: nil
+        )
+        numberItem.submenu = buildNumberFormattingMenu()
+        numberItem.toolTip = "Controls when spoken number words become digits."
+        submenu.addItem(numberItem)
+
+        submenu.addItem(NSMenuItem.separator())
+
+        let streamingItem = NSMenuItem()
+        streamingItem.view = StreamingModeMenuItemView()
+        streamingItem.toolTip = "Experimental: show partial text while speaking. Single-shot mode is the recommended, more accurate default."
+        submenu.addItem(streamingItem)
+
+        let screenContextItem = NSMenuItem()
+        screenContextItem.view = ScreenContextMenuItemView()
+        screenContextItem.toolTip = "Used only in Polish mode. Reads a short window of text near your cursor so the on-device model can prefer spellings already on screen. Sensitive apps are skipped."
+        submenu.addItem(screenContextItem)
+
+        let comparisonItem = NSMenuItem()
+        comparisonItem.view = ToggleMenuItemView(
+            symbolName: "eye.slash",
+            title: "Shadow Comparison",
+            publisher: AppState.shared.$comparisonLogMode.eraseToAnyPublisher(),
+            get: { AppState.shared.comparisonLogMode },
+            set: {
+                AppState.shared.comparisonLogMode = $0
+                if $0 {
+                    GrammarController.shared.preload()
+                }
+            }
+        )
+        comparisonItem.toolTip = "Study tool: logs Yaprflow raw, Light, and queued Polish results silently while Wispr Flow inserts normally. Wispr's local history is paired later, so this works in every app without touching the clipboard."
+        submenu.addItem(comparisonItem)
+
+        return submenu
+    }
+
     // MARK: - Sound Effects submenu
 
-    /// Builds the "Sound Effects" submenu: an Enabled toggle, two sound-picker
-    /// submenus (start / stop), and a reset action. Built once at launch and
-    /// kept alive for the app's lifetime — checkmark state is maintained
-    /// imperatively by the action handlers so we don't need to rebuild.
+    /// Builds the "Sound Effects" submenu: enablement, per-app volume,
+    /// start/stop pickers, local import management, and reset. It is rebuilt
+    /// after an import or removal so the new inventory appears immediately.
     private func buildSoundsSubmenu() -> NSMenu {
         let submenu = NSMenu()
 
@@ -381,6 +678,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         enabledItem.target = self
         enabledItem.state = AppState.shared.soundEffectsEnabled ? .on : .off
         submenu.addItem(enabledItem)
+
+        let volumeItem = NSMenuItem()
+        volumeItem.view = SoundVolumeMenuItemView()
+        volumeItem.toolTip = "Changes only Yaprflow's confirmation sounds, not system volume."
+        submenu.addItem(volumeItem)
 
         submenu.addItem(NSMenuItem.separator())
 
@@ -398,6 +700,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         submenu.addItem(NSMenuItem.separator())
 
+        let imported = SoundEffect.importedSounds()
+        if !imported.isEmpty {
+            let removeParent = NSMenuItem(
+                title: "Remove Imported Sound",
+                action: nil,
+                keyEquivalent: ""
+            )
+            let removeMenu = NSMenu()
+            for option in imported {
+                let item = NSMenuItem(
+                    title: option.displayName,
+                    action: #selector(removeImportedSound(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = option.identifier
+                removeMenu.addItem(item)
+            }
+            removeParent.submenu = removeMenu
+            submenu.addItem(removeParent)
+        }
+
         let resetItem = NSMenuItem(
             title: "Reset to Defaults",
             action: #selector(resetSoundsToDefaults),
@@ -411,6 +735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func buildSoundPickerMenu(forStart: Bool) -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
         let current = forStart
             ? AppState.shared.startSoundName
             : AppState.shared.stopSoundName
@@ -419,11 +744,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             : #selector(selectStopSound(_:))
 
         func addSound(_ name: String) {
-            let item = NSMenuItem(title: name, action: selector, keyEquivalent: "")
+            addSound(identifier: name, displayName: name)
+        }
+
+        func addSound(identifier: String, displayName: String) {
+            let item = NSMenuItem(title: displayName, action: selector, keyEquivalent: "")
             item.target = self
-            item.representedObject = name
-            item.state = (name == current) ? .on : .off
+            item.representedObject = identifier
+            item.state = (identifier == current) ? .on : .off
+            item.toolTip = "Highlight to preview. Click to select."
             menu.addItem(item)
+        }
+
+        let imported = SoundEffect.importedSounds()
+        if !imported.isEmpty {
+            menu.addItem(NSMenuItem.sectionHeader(title: "Imported"))
+            imported.forEach {
+                addSound(identifier: $0.identifier, displayName: $0.displayName)
+            }
+            menu.addItem(NSMenuItem.separator())
         }
 
         // Custom chimes bundled with the app (synthesized + imported) get
@@ -436,7 +775,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             menu.addItem(NSMenuItem.sectionHeader(title: "macOS"))
         }
         SoundEffect.availableSounds().forEach(addSound)
+
+        menu.addItem(NSMenuItem.separator())
+        let importItem = NSMenuItem(
+            title: "Import Custom Sound…",
+            action: forStart
+                ? #selector(importStartSound)
+                : #selector(importStopSound),
+            keyEquivalent: ""
+        )
+        importItem.target = self
+        importItem.toolTip = "Copies a local audio file into Yaprflow. The original file is unchanged."
+        menu.addItem(importItem)
+
         return menu
+    }
+
+    /// Audition sounds while the picker remains open. Highlighting works with
+    /// both pointer movement and the keyboard's arrow-key menu navigation;
+    /// only activating an item commits the new selection.
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        guard menu === startSoundPickerMenu || menu === stopSoundPickerMenu,
+              let identifier = item?.representedObject as? String else {
+            return
+        }
+        SoundEffect.preview(identifier)
+    }
+
+    /// Imported sounds may be up to 30 seconds long. Leaving the picker should
+    /// end the audition immediately instead of letting it continue in the
+    /// background after the user has moved on.
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === startSoundPickerMenu || menu === stopSoundPickerMenu else {
+            return
+        }
+        SoundEffect.stopPreview()
     }
 
     @objc private func toggleSoundsEnabled(_ sender: NSMenuItem) {
@@ -448,23 +821,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard let name = sender.representedObject as? String else { return }
         AppState.shared.startSoundName = name
         refreshSoundCheckmarks(in: sender.menu, current: name)
-        // Bypass the enabled gate so users can audition while picking, even
-        // with chimes turned off overall.
-        SoundEffect.preview(name)
     }
 
     @objc private func selectStopSound(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         AppState.shared.stopSoundName = name
         refreshSoundCheckmarks(in: sender.menu, current: name)
-        SoundEffect.preview(name)
     }
 
     @objc private func resetSoundsToDefaults() {
         AppState.shared.startSoundName = SoundEffect.defaultStartName
         AppState.shared.stopSoundName = SoundEffect.defaultStopName
+        AppState.shared.soundEffectsVolume = 1
         refreshSoundCheckmarks(in: startSoundPickerMenu, current: SoundEffect.defaultStartName)
         refreshSoundCheckmarks(in: stopSoundPickerMenu, current: SoundEffect.defaultStopName)
+    }
+
+    @objc private func importStartSound() {
+        presentSoundImporter(forStart: true)
+    }
+
+    @objc private func importStopSound() {
+        presentSoundImporter(forStart: false)
+    }
+
+    private func presentSoundImporter(forStart: Bool) {
+        let panel = NSOpenPanel()
+        panel.title = forStart ? "Choose a Start Sound" : "Choose a Stop Sound"
+        panel.message = "Choose a local sound effect up to 30 seconds. Yaprflow keeps its own private copy."
+        panel.prompt = "Import"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.audio]
+
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { [weak self] response in
+            guard response == .OK, let source = panel.url else { return }
+            Task { @MainActor in
+                self?.finishSoundImport(from: source, forStart: forStart)
+            }
+        }
+    }
+
+    private func finishSoundImport(from source: URL, forStart: Bool) {
+        let didAccess = source.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                source.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        do {
+            let option = try SoundEffect.importSound(from: source)
+            if forStart {
+                AppState.shared.startSoundName = option.identifier
+            } else {
+                AppState.shared.stopSoundName = option.identifier
+            }
+            rebuildSoundsSubmenu()
+            SoundEffect.preview(option.identifier)
+        } catch {
+            showSoundAlert(
+                title: "Couldn't Import Sound",
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    @objc private func removeImportedSound(_ sender: NSMenuItem) {
+        guard let identifier = sender.representedObject as? String else { return }
+        let displayName = SoundEffect.displayName(for: identifier)
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Remove “\(displayName)” from Yaprflow?"
+        alert.informativeText = "Yaprflow's private copy will be deleted. Your original audio file will not be changed."
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        do {
+            try SoundEffect.removeImportedSound(identifier: identifier)
+            if AppState.shared.startSoundName == identifier {
+                AppState.shared.startSoundName = SoundEffect.defaultStartName
+            }
+            if AppState.shared.stopSoundName == identifier {
+                AppState.shared.stopSoundName = SoundEffect.defaultStopName
+            }
+            rebuildSoundsSubmenu()
+        } catch {
+            showSoundAlert(
+                title: "Couldn't Remove Sound",
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    private func rebuildSoundsSubmenu() {
+        soundsMenuItem?.submenu = buildSoundsSubmenu()
+    }
+
+    private func showSoundAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     private func refreshSoundCheckmarks(in menu: NSMenu?, current: String) {
@@ -477,6 +942,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func registerHotkey() {
+        guard AppState.shared.keyboardShortcutEnabled else {
+            GlobalHotkey.shared.unregister()
+            ModifierOnlyHotkey.shared.unregister()
+            return
+        }
+
         let config = AppState.shared.hotkey
 
         // Exactly one backend active at a time.
@@ -487,13 +958,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             ModifierOnlyHotkey.shared.register(
                 modifiers: config.modifiers,
                 sideMask: config.sideMask,
-                sideMatching: !AppState.shared.bothKeyboardSides
+                sideMatching: !AppState.shared.bothKeyboardSides,
+                holdEngageMilliseconds: AppState.shared.modifierResponseSpeed
+                    .holdEngageMilliseconds
             )
         } else {
             ModifierOnlyHotkey.shared.unregister()
             wireHotkeyCallbacks(for: config.mode)
             GlobalHotkey.shared.register(keyCode: config.keyCode, modifiers: config.modifiers)
         }
+    }
+
+    private func registerExternalHotkey() {
+        let config = AppState.shared.externalHotkey
+        guard config.enabled else {
+            ExternalHotkey.shared.unregister()
+            restoreKeyboardShortcutIfNeeded()
+            return
+        }
+
+        // Carbon cannot register the same key combination twice. Keep the
+        // main shortcut authoritative if both settings ever converge.
+        guard !config.conflicts(with: AppState.shared.hotkey) else {
+            ExternalHotkey.shared.unregister()
+            restoreKeyboardShortcutIfNeeded()
+            return
+        }
+
+        switch config.mode {
+        case .tapToToggle:
+            ExternalHotkey.onPressed = {
+                Task { @MainActor in
+                    TranscriptionController.shared.toggle()
+                }
+            }
+            ExternalHotkey.onReleased = nil
+        case .holdToTalk:
+            ExternalHotkey.onPressed = {
+                Task { @MainActor in
+                    TranscriptionController.shared.setActive(true)
+                }
+            }
+            ExternalHotkey.onReleased = {
+                Task { @MainActor in
+                    TranscriptionController.shared.setActive(false)
+                }
+            }
+        }
+
+        let registered = ExternalHotkey.shared.register(
+            keyCode: config.keyCode,
+            modifiers: config.modifiers
+        )
+        if !registered {
+            restoreKeyboardShortcutIfNeeded()
+        }
+    }
+
+    /// The primary shortcut is the fail-safe: if the external path disappears
+    /// while it is paused, restore it without changing its saved configuration.
+    private func restoreKeyboardShortcutIfNeeded() {
+        guard !AppState.shared.keyboardShortcutEnabled else { return }
+        AppState.shared.keyboardShortcutEnabled = true
+        // The .yaprflowHotkeyChanged observer re-registers the primary shortcut
+        // and refreshes HotkeyMenuItemView's active color in one pass.
+        NotificationCenter.default.post(name: .yaprflowHotkeyChanged, object: nil)
     }
 
     /// Modifier-only bindings always support both hold-to-talk and
