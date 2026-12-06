@@ -66,12 +66,16 @@ can reopen this guide later from the waveform menu → **Setup Guide…**.
 - The setup guide asks for Microphone access → click **Allow**.
 - Or manually: **System Settings → Privacy & Security → Microphone → turn on yaprflow.**
 
-### 5. Grant Accessibility access (required for the hotkey + Automatic Insertion)
+### 5. Grant Accessibility & Input Monitoring (required for the hotkey + Automatic Insertion)
 ```bash
 open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 ```
-- If **yaprflow** is listed, turn it **on**. If not, click **➕**, choose **Applications → yaprflow**, turn it on.
-- The hotkey comes alive within a few seconds — no restart needed.
+- If **yaprflow** is listed under **Accessibility**, turn it **on**. If not, click **➕**, choose **Applications → yaprflow**, and turn it on.
+- Modifier-only shortcuts (including the default `⌥⇧` and `🌐`) also require **Input Monitoring**. The setup guide prompts for it automatically, or open it directly:
+  ```bash
+  open "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+  ```
+- Once both are granted, the hotkey comes alive within a few seconds (if macOS asks to Quit & Reopen after enabling Input Monitoring, click **Quit & Reopen**).
 
 ### 6. Use it
 - **Hold ⌥⇧ (Option+Shift) and talk**, then release → your words appear.
@@ -103,9 +107,9 @@ If yes, free the Globe key from its default job first (on most Macs it opens the
 ## Common issues (agent: adapt to whichever applies)
 
 - **Can't find the menu-bar icon** (common on notched laptops — it overflows and hides): you don't need it to dictate, but to open the menu, **search "yaprflow" in Spotlight → Enter** and it pops up at your cursor. Or ⌘-drag menu-bar icons to make room.
-- **Hotkey does nothing:** almost always Accessibility (Step 4) isn't granted. Grant it, wait ~5s.
+- **Hotkey does nothing:** check both **Accessibility** and **Input Monitoring** (Step 5). Wait ~5s (or reopen Yaprflow if macOS prompts after enabling Input Monitoring).
 - **App will not open on an Intel Mac:** this build requires Apple silicon (M1 or newer).
-- **No text / nothing transcribed:** check Microphone (Step 3). The very first recording after install can take ~30s while the model warms up (one-time).
+- **No text / nothing transcribed:** check **Microphone** (Step 4). The very first recording after install can take ~30s while the model warms up (one-time).
 - **Is my voice going to the cloud?** No — transcription runs entirely on your Mac; the model is bundled in the app.
 - **Change settings later:** open the menu (icon or the Spotlight trick) —
   shortcut, trigger mode, Cleanup (Off/Light/Polish), Automatic Insertion,

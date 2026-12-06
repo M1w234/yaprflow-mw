@@ -406,9 +406,12 @@ final class TranscriptionController {
                     // immediately silences the very cue that says "mic is
                     // live" (the sound plays on the device we're about to
                     // mute). ~0.5s covers the short system chimes.
+                    let duckSessionID = currentSessionID
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(500))
-                        guard self.isActive, self.state.duckWhileRecording else { return }
+                        guard self.isActive,
+                              self.currentSessionID == duckSessionID,
+                              self.state.duckWhileRecording else { return }
                         AudioDucking.shared.duck()
                     }
                 } else {
@@ -1177,22 +1180,26 @@ final class TranscriptionController {
 
         log.info("Extracting encoder into staging \(stagingDir.path, privacy: .public)")
 
-        let tar = Process()
-        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        tar.arguments = ["-xzf", tempURL.path, "-C", stagingDir.path]
-        let errPipe = Pipe()
-        tar.standardError = errPipe
+        let (terminationStatus, errStr) = try await Task.detached(priority: .utility) {
+            let tar = Process()
+            tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            tar.arguments = ["-xzf", tempURL.path, "-C", stagingDir.path]
+            let errPipe = Pipe()
+            tar.standardError = errPipe
 
-        try tar.run()
-        tar.waitUntilExit()
+            try tar.run()
+            tar.waitUntilExit()
+
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let errMessage = String(data: errData, encoding: .utf8) ?? "unknown"
+            return (tar.terminationStatus, errMessage)
+        }.value
 
         try? fm.removeItem(at: tempURL)
 
-        guard tar.terminationStatus == 0 else {
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            let errStr = String(data: errData, encoding: .utf8) ?? "unknown"
-            throw NSError(domain: "yaprflow.extract", code: Int(tar.terminationStatus), userInfo: [
-                NSLocalizedDescriptionKey: "Extract failed (exit \(tar.terminationStatus)): \(errStr)"
+        guard terminationStatus == 0 else {
+            throw NSError(domain: "yaprflow.extract", code: Int(terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: "Extract failed (exit \(terminationStatus)): \(errStr)"
             ])
         }
 

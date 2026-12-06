@@ -7,7 +7,7 @@
 
 ---
 
-A personal fork of [tmoreton/yaprflow](https://github.com/tmoreton/yaprflow) with the features I wanted for daily dictation. Same local-first speech pipeline (Parakeet TDT 0.6B on the Neural Engine), same Apache-2.0 license, same menubar app — plus a handful of additions:
+Local-first speech pipeline (Parakeet TDT 0.6B on the Neural Engine), Apache-2.0 licensed, lightweight menubar app — built on [tmoreton/yaprflow](https://github.com/tmoreton/yaprflow) with daily-driver UX upgrades:
 
 - ⌨️ **Automatic insertion** — writes the transcript directly into the focused
   text field without replacing your clipboard. Focus-race guarded (it will not
@@ -136,8 +136,8 @@ preserve both key-down and key-up events.
 
 ## Credits
 
-- All the heavy lifting (ASR pipeline, MLX integration, menubar architecture, grammar correction) is [Tim Moreton's](https://github.com/tmoreton). This fork only adds UX polish on top.
-- Speech model: [FluidInference's Parakeet TDT 0.6B v2 (CoreML)](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml), CC-BY-4.0.
+- **Core ASR pipeline, MLX integration, menubar architecture, and grammar correction:** [Tim Moreton](https://github.com/tmoreton) ([tmoreton/yaprflow](https://github.com/tmoreton/yaprflow)).
+- **Speech model:** [FluidInference's Parakeet TDT 0.6B v2 (CoreML)](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml), CC-BY-4.0.
 
 ## License
 

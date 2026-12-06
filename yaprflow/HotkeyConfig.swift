@@ -24,6 +24,11 @@ struct HotkeyConfig: Codable, Equatable {
     var modifiers: UInt32
     var mode: HotkeyMode
 
+    /// Explicit discriminator between modifier-only chords (`keyCode == 0`)
+    /// and key-based shortcuts using `kVK_ANSI_A` (which also has keyCode `0`).
+    /// Legacy configs without this field fall back to `keyCode == 0`.
+    var isModifierOnly: Bool
+
     /// For modifier-only bindings: the device-dependent CGEventFlags bits
     /// (NX_DEVICE*KEYMASK — left/right specific) the chord must match, so
     /// yaprflow can distinguish left ⌘⇧ from right ⌘⇧ the way Wispr does.
@@ -31,15 +36,32 @@ struct HotkeyConfig: Codable, Equatable {
     /// learns + persists the side on first use). Ignored for key bindings.
     var sideMask: UInt
 
-    init(keyCode: UInt32, modifiers: UInt32, mode: HotkeyMode = .tapToToggle, sideMask: UInt = 0) {
+    init(
+        keyCode: UInt32,
+        modifiers: UInt32,
+        mode: HotkeyMode = .tapToToggle,
+        sideMask: UInt = 0,
+        isModifierOnly: Bool = false
+    ) {
         self.keyCode = keyCode
         self.modifiers = modifiers
         self.mode = mode
         self.sideMask = sideMask
+        self.isModifierOnly = isModifierOnly
     }
 
-    var isModifierOnly: Bool {
-        keyCode == Self.modifierOnlyKeyCode
+    static func modifierOnly(
+        modifiers: UInt32,
+        mode: HotkeyMode = .tapToToggle,
+        sideMask: UInt = 0
+    ) -> HotkeyConfig {
+        HotkeyConfig(
+            keyCode: modifierOnlyKeyCode,
+            modifiers: modifiers,
+            mode: mode,
+            sideMask: sideMask,
+            isModifierOnly: true
+        )
     }
 
     /// A modifier-only binding needs a chord of at least two modifiers.
@@ -63,8 +85,7 @@ struct HotkeyConfig: Codable, Equatable {
     // Supports hold-to-talk and double-tap-to-lock out of the box. Needs
     // Accessibility (which the app already needs for auto-paste); the first-
     // launch flow surfaces that.
-    static let defaultHotkey = HotkeyConfig(
-        keyCode: modifierOnlyKeyCode,
+    static let defaultHotkey = HotkeyConfig.modifierOnly(
         modifiers: UInt32(optionKey | shiftKey),
         mode: .tapToToggle
     )
@@ -72,15 +93,18 @@ struct HotkeyConfig: Codable, Equatable {
     private static let defaultsKey = "yaprflow.hotkey.v1"
 
     private enum CodingKeys: String, CodingKey {
-        case keyCode, modifiers, mode, sideMask
+        case keyCode, modifiers, mode, sideMask, isModifierOnly
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.keyCode = try c.decode(UInt32.self, forKey: .keyCode)
+        let decodedKeyCode = try c.decode(UInt32.self, forKey: .keyCode)
+        self.keyCode = decodedKeyCode
         self.modifiers = try c.decode(UInt32.self, forKey: .modifiers)
         self.mode = try c.decodeIfPresent(HotkeyMode.self, forKey: .mode) ?? .tapToToggle
         self.sideMask = try c.decodeIfPresent(UInt.self, forKey: .sideMask) ?? 0
+        self.isModifierOnly = try c.decodeIfPresent(Bool.self, forKey: .isModifierOnly)
+            ?? (decodedKeyCode == Self.modifierOnlyKeyCode)
     }
 
     func save() {

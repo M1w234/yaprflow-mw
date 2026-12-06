@@ -14,9 +14,19 @@ struct OnboardingView: View {
     let onComplete: () -> Void
 
     @State private var step: OnboardingStep = .welcome
-    @State private var automaticInsertionSelected: Bool = true
+    @State private var automaticInsertionSelected: Bool =
+        AppState.hasSavedPreferences ? AppState.shared.autoPasteMode : true
     @State private var micStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var accessibilityTrusted: Bool = AutoPaste.hasAccessibility
+    @State private var inputMonitoringGranted: Bool = InputMonitoring.hasPermission
+
+    private var needsInputMonitoring: Bool {
+        AppState.shared.keyboardShortcutEnabled && AppState.shared.hotkey.isModifierOnly
+    }
+
+    private var needsAccessibility: Bool {
+        automaticInsertionSelected || needsInputMonitoring
+    }
 
     private let permissionPoller = Timer.publish(every: 0.75, on: .main, in: .common)
         .autoconnect()
@@ -38,6 +48,7 @@ struct OnboardingView: View {
         .onReceive(permissionPoller) { _ in
             micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
             accessibilityTrusted = AutoPaste.hasAccessibility
+            inputMonitoringGranted = InputMonitoring.hasPermission
         }
     }
 
@@ -61,11 +72,13 @@ struct OnboardingView: View {
                 .padding(.top, 24)
             Spacer(minLength: 20)
             Button {
-                // The recommended path is intentionally opinionated: process
+                // For a new install the recommended path is opinionated: process
                 // the full recording for accuracy, then apply fast mechanical
-                // cleanup. Alternative modes remain available under Advanced.
-                AppState.shared.streamingMode = false
-                AppState.shared.cleanupMode = .light
+                // cleanup. Keep saved choices when reopening the Setup Guide.
+                if !AppState.hasSavedPreferences {
+                    AppState.shared.streamingMode = false
+                    AppState.shared.cleanupMode = .light
+                }
                 withAnimation(.easeInOut(duration: 0.25)) { step = .automaticInsertion }
             } label: {
                 Text("Get started").frame(maxWidth: .infinity)
@@ -225,12 +238,22 @@ struct OnboardingView: View {
                     detail: "Audio stays on this Mac",
                     isReady: micStatus == .authorized
                 )
-                if automaticInsertionSelected {
+                if needsAccessibility {
                     permissionRow(
-                        icon: "text.cursor",
-                        title: "Automatic Insertion",
-                        detail: "Leaves the clipboard untouched",
+                        icon: automaticInsertionSelected ? "text.cursor" : "hand.raised",
+                        title: automaticInsertionSelected ? "Automatic Insertion" : "Accessibility",
+                        detail: automaticInsertionSelected
+                            ? "Leaves the clipboard untouched"
+                            : "Required by macOS for \(AppState.shared.hotkey.shortcutDisplayString) hold-to-talk",
                         isReady: accessibilityTrusted
+                    )
+                }
+                if needsInputMonitoring {
+                    permissionRow(
+                        icon: "keyboard",
+                        title: "Input Monitoring",
+                        detail: "Required by macOS for \(AppState.shared.hotkey.shortcutDisplayString) hold-to-talk",
+                        isReady: inputMonitoringGranted
                     )
                 }
             }
@@ -257,6 +280,15 @@ struct OnboardingView: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundStyle(Color.white.opacity(0.45))
+                } else if micStatus == .authorized,
+                          (needsAccessibility && !accessibilityTrusted)
+                            || (needsInputMonitoring && !inputMonitoringGranted) {
+                    Button("Continue anyway") {
+                        withAnimation(.easeInOut(duration: 0.25)) { step = .ready }
+                    }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.white.opacity(0.45))
                 }
             }
             .padding(.bottom, 40)
@@ -273,7 +305,7 @@ struct OnboardingView: View {
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(.white)
                 .padding(.top, 24)
-            Text("Hold Option + Shift while you speak,\nthen release to insert your words.")
+            Text(readySubtitle)
                 .font(.system(size: 14))
                 .foregroundStyle(Color.white.opacity(0.62))
                 .multilineTextAlignment(.center)
@@ -281,8 +313,9 @@ struct OnboardingView: View {
                 .padding(.top, 10)
 
             HStack(spacing: 8) {
-                shortcutKey("⌥")
-                shortcutKey("⇧")
+                ForEach(readyShortcutKeys, id: \.self) { label in
+                    shortcutKey(label)
+                }
             }
             .padding(.top, 28)
 
@@ -305,11 +338,42 @@ struct OnboardingView: View {
         }
     }
 
+    private var readySubtitle: String {
+        let hotkey = AppState.shared.hotkey
+        if hotkey == .defaultHotkey {
+            return "Hold Option + Shift while you speak,\nthen release to insert your words."
+        }
+        if hotkey.isModifierOnly || hotkey.mode == .holdToTalk {
+            return "Hold \(hotkey.shortcutDisplayString) while you speak,\nthen release to insert your words."
+        }
+        return "Press \(hotkey.shortcutDisplayString) to start speaking,\nthen press it again to insert your words."
+    }
+
+    private var readyShortcutKeys: [String] {
+        let display = AppState.shared.hotkey.shortcutDisplayString
+        guard !display.isEmpty else { return ["⌥", "⇧"] }
+        let modifiers: Set<Character> = ["🌐", "⌃", "⌥", "⇧", "⌘"]
+        var tokens: [String] = []
+        var remainder = ""
+        for ch in display {
+            if modifiers.contains(ch), remainder.isEmpty {
+                tokens.append(String(ch))
+            } else {
+                remainder.append(ch)
+            }
+        }
+        if !remainder.isEmpty {
+            tokens.append(remainder)
+        }
+        return tokens.isEmpty ? ["⌥", "⇧"] : tokens
+    }
+
     private func shortcutKey(_ label: String) -> some View {
         Text(label)
-            .font(.system(size: 22, weight: .medium))
+            .font(.system(size: label.count > 2 ? 16 : 22, weight: .medium))
             .foregroundStyle(.white)
-            .frame(width: 56, height: 48)
+            .padding(.horizontal, label.count > 2 ? 14 : 0)
+            .frame(minWidth: 56, minHeight: 48)
             .background(
                 RoundedRectangle(cornerRadius: 10)
                     .fill(Color.white.opacity(0.09))
@@ -360,8 +424,11 @@ struct OnboardingView: View {
 
     private var primaryButtonTitle: String {
         if micStatus == .authorized {
-            if automaticInsertionSelected, !accessibilityTrusted {
-                return "Enable Automatic Insertion"
+            if needsAccessibility, !accessibilityTrusted {
+                return automaticInsertionSelected ? "Enable Automatic Insertion" : "Enable Accessibility"
+            }
+            if needsInputMonitoring, !inputMonitoringGranted {
+                return "Enable Input Monitoring"
             }
             return "You're all set"
         }
@@ -375,11 +442,18 @@ struct OnboardingView: View {
 
     private func handlePrimaryAction() {
         if micStatus == .authorized {
-            if automaticInsertionSelected, !accessibilityTrusted {
+            if needsAccessibility, !accessibilityTrusted {
                 if !AutoPaste.promptForAccessibility() {
                     AutoPaste.openAccessibilitySettings()
                 }
                 accessibilityTrusted = AutoPaste.hasAccessibility
+                return
+            }
+            if needsInputMonitoring, !inputMonitoringGranted {
+                if !InputMonitoring.requestPermission() {
+                    InputMonitoring.openSettings()
+                }
+                inputMonitoringGranted = InputMonitoring.hasPermission
                 return
             }
             withAnimation(.easeInOut(duration: 0.25)) { step = .ready }

@@ -455,9 +455,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     NotchOverlayWindowController.shared.hide()
                 }
             } catch {
-                // Silent fail — hide overlay
-                AppState.shared.status = .idle
-                NotchOverlayWindowController.shared.hide()
+                AppState.shared.status = .error("Summary unavailable")
+                try? await Task.sleep(for: .seconds(3.0))
+                if case .error = AppState.shared.status {
+                    AppState.shared.status = .idle
+                    NotchOverlayWindowController.shared.hide()
+                }
             }
         }
     }
@@ -1017,7 +1020,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func restoreKeyboardShortcutIfNeeded() {
         guard !AppState.shared.keyboardShortcutEnabled else { return }
         AppState.shared.keyboardShortcutEnabled = true
-        registerHotkey()
+        // The .yaprflowHotkeyChanged observer re-registers the primary shortcut
+        // and refreshes HotkeyMenuItemView's active color in one pass.
         NotificationCenter.default.post(name: .yaprflowHotkeyChanged, object: nil)
     }
 

@@ -79,7 +79,7 @@ echo "==> Generating signed Sparkle appcast"
 "$GENERATE_APPCAST" \
     --account "$SPARKLE_ACCOUNT" \
     --download-url-prefix "https://github.com/$GH_REPO/releases/download/v$VERSION/" \
-    --link "https://yaprflow.com/" \
+    --link "https://github.com/$GH_REPO" \
     --maximum-versions 1 \
     --maximum-deltas 0 \
     --embed-release-notes \

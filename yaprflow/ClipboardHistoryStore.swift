@@ -36,6 +36,18 @@ struct ClipboardHistoryEntry: Codable, Identifiable, Hashable {
         return String(basis.prefix(120)) + "…"
     }
 
+    private static let timeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.timeStyle = .short
+        return fmt
+    }()
+
+    private static let dateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM d"
+        return fmt
+    }()
+
     /// "Just now", "5m ago", "Yesterday at 3:14 PM", "May 12 at 10:31 AM".
     /// Tuned to be readable at a glance without crowding the row.
     var relativeTimestamp: String {
@@ -48,14 +60,11 @@ struct ClipboardHistoryEntry: Codable, Identifiable, Hashable {
         if cal.isDateInToday(timestamp) {
             return "\(Int(interval / 3600))h ago"
         }
-        let timeFmt = DateFormatter()
-        timeFmt.timeStyle = .short
+        let timeStr = Self.timeFormatter.string(from: timestamp)
         if cal.isDateInYesterday(timestamp) {
-            return "Yesterday at \(timeFmt.string(from: timestamp))"
+            return "Yesterday at \(timeStr)"
         }
-        let dateFmt = DateFormatter()
-        dateFmt.dateFormat = "MMM d"
-        return "\(dateFmt.string(from: timestamp)) at \(timeFmt.string(from: timestamp))"
+        return "\(Self.dateFormatter.string(from: timestamp)) at \(timeStr)"
     }
 }
 
@@ -121,6 +130,7 @@ final class ClipboardHistoryStore: ObservableObject {
     private func append(text: String) {
         let entry = ClipboardHistoryEntry(text: text)
         entries.insert(entry, at: 0)
+        sortInPlace()
         evictIfNeeded()
         scheduleSave()
     }
@@ -134,6 +144,7 @@ final class ClipboardHistoryStore: ObservableObject {
 
     func delete(_ entry: ClipboardHistoryEntry) {
         entries.removeAll { $0.id == entry.id }
+        reseedDedupKey()
         scheduleSave()
     }
 

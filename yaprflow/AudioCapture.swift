@@ -52,7 +52,14 @@ nonisolated final class AudioCapture: @unchecked Sendable {
         }
 
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            // Never leave an orphaned tap on bus 0: a subsequent start() would
+            // raise an uncatchable ObjC NSInvalidArgumentException.
+            input.removeTap(onBus: 0)
+            throw error
+        }
         running = true
     }
 

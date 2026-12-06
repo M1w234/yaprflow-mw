@@ -68,10 +68,7 @@ final class HotkeyMenuItemView: MenuRowView {
             if let keyCfg = pendingKeyConfig {
                 titleField.stringValue = "Press \(keyCfg.displayString) again to set"
             } else if pendingCarbonMods != 0 {
-                let cfg = HotkeyConfig(
-                    keyCode: HotkeyConfig.modifierOnlyKeyCode,
-                    modifiers: pendingCarbonMods
-                )
+                let cfg = HotkeyConfig.modifierOnly(modifiers: pendingCarbonMods)
                 titleField.stringValue = "Press \(cfg.displayString) again to set"
             } else {
                 titleField.stringValue = "Press a shortcut…"
@@ -177,8 +174,7 @@ final class HotkeyMenuItemView: MenuRowView {
             }
 
             // Confirmed — same chord pressed twice. Commit.
-            let newConfig = HotkeyConfig(
-                keyCode: HotkeyConfig.modifierOnlyKeyCode,
+            let newConfig = HotkeyConfig.modifierOnly(
                 modifiers: carbonMods,
                 mode: AppState.shared.hotkey.mode
             )

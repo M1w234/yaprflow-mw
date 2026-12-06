@@ -279,6 +279,15 @@ final class AppState: ObservableObject {
     /// is off or hasn't run yet.
     @Published var lastOriginalTranscript: String = ""
 
+    /// True when an earlier run saved user preferences, so reopening Setup Guide
+    /// repairs permissions without clobbering existing choices.
+    static var hasSavedPreferences: Bool {
+        UserDefaults.standard.object(forKey: cleanupModeKey) != nil
+            || UserDefaults.standard.object(forKey: grammarModeKey) != nil
+            || UserDefaults.standard.object(forKey: autoPasteModeKey) != nil
+            || UserDefaults.standard.object(forKey: streamingModeKey) != nil
+    }
+
     private init() {
         if let stored = UserDefaults.standard.object(
             forKey: Self.keyboardShortcutEnabledKey

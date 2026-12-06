@@ -120,6 +120,12 @@ TAG="v$VERSION"
 echo "==> Running correction learning tests"
 scripts/test-correction-learning.sh
 
+echo "==> Running modifier hotkey permission tests"
+scripts/test-modifier-hotkey-permissions.sh
+
+echo "==> Running hotkey config tests"
+scripts/test-hotkey-config.sh
+
 echo "==> Running spoken number formatting tests"
 scripts/test-spoken-number-formatter.sh
 
